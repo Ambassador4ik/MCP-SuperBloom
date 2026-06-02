@@ -1,0 +1,271 @@
+---
+- name: Deploy OAuth-protected root MCP shell
+  hosts: mcp_hosts
+  become: true
+  gather_facts: true
+
+  vars:
+    mcp_install_dir: /opt/mcp-shell
+    mcp_state_dir: /var/lib/mcp-shell
+    mcp_workspace: /home/crymath/mcp-workspace
+    mcp_bind_host: 127.0.0.1
+    mcp_port: 8787
+    mcp_max_output_bytes: 65536
+    mcp_default_timeout_ms: 10000
+    mcp_max_timeout_ms: 30000
+    mcp_access_token_ttl_seconds: 2592000
+    mcp_domain: ""
+    mcp_public_ipv4: ""
+    mcp_domain_prefix: mcp-superbloom
+    mcp_caddy_email: ""
+    mcp_secret_path: ""
+    mcp_admin_password: ""
+
+  tasks:
+    - name: Install runtime packages
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - caddy
+          - curl
+          - nodejs
+          - npm
+          - openssl
+        state: present
+        update_cache: true
+
+    - name: Create install and state directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: "{{ item.owner }}"
+        group: "{{ item.group }}"
+        mode: "{{ item.mode }}"
+      loop:
+        - { path: "{{ mcp_install_dir }}", owner: root, group: root, mode: "0755" }
+        - { path: "{{ mcp_state_dir }}", owner: root, group: root, mode: "0700" }
+        - { path: "{{ mcp_state_dir }}/jobs", owner: root, group: root, mode: "0700" }
+        - { path: "{{ mcp_workspace }}", owner: root, group: root, mode: "0755" }
+
+    - name: Detect public IPv4 when no domain override is provided
+      ansible.builtin.shell: |
+        set -o pipefail
+        curl --noproxy '*' -fsS --max-time 2 http://169.254.169.254/latest/meta-data/public-ipv4 \
+        || curl --noproxy '*' -fsS --max-time 2 -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/network-interfaces/0/access-configs/0/external-ip \
+        || curl --noproxy '*' -4 -fsS --max-time 10 https://ifconfig.me
+      args:
+        executable: /bin/bash
+      register: mcp_detect_public_ipv4
+      changed_when: false
+      failed_when: false
+      when:
+        - mcp_domain | length == 0
+        - mcp_public_ipv4 | length == 0
+
+    - name: Set effective public IPv4
+      ansible.builtin.set_fact:
+        mcp_effective_public_ipv4: >-
+          {{ mcp_public_ipv4 if (mcp_public_ipv4 | length > 0) else (mcp_detect_public_ipv4.stdout | trim) }}
+      when: mcp_domain | length == 0
+
+    - name: Require a public IPv4 or explicit domain
+      ansible.builtin.assert:
+        that:
+          - mcp_domain | length > 0 or mcp_effective_public_ipv4 | default("") | length > 0
+        fail_msg: "Set mcp_domain or mcp_public_ipv4; public IPv4 auto-detection failed."
+
+    - name: Set effective public domain
+      ansible.builtin.set_fact:
+        mcp_effective_domain: >-
+          {{
+            mcp_domain
+            if (mcp_domain | length > 0)
+            else (mcp_domain_prefix ~ '-' ~ (mcp_effective_public_ipv4 | regex_replace('\.', '-')) ~ '.sslip.io')
+          }}
+
+    - name: Set effective Caddy email
+      ansible.builtin.set_fact:
+        mcp_effective_caddy_email: >-
+          {{ mcp_caddy_email if (mcp_caddy_email | length > 0) else ('admin@' ~ mcp_effective_domain) }}
+
+    - name: Persist provided secret path
+      ansible.builtin.copy:
+        dest: "{{ mcp_state_dir }}/secret_path"
+        content: "{{ mcp_secret_path }}\n"
+        owner: root
+        group: root
+        mode: "0600"
+      when: mcp_secret_path | length > 0
+      no_log: true
+
+    - name: Check secret path
+      ansible.builtin.stat:
+        path: "{{ mcp_state_dir }}/secret_path"
+      register: mcp_secret_path_stat
+      no_log: true
+
+    - name: Generate secret path
+      ansible.builtin.command: openssl rand -hex 24
+      register: mcp_generated_secret_path
+      changed_when: true
+      when: not mcp_secret_path_stat.stat.exists
+      no_log: true
+
+    - name: Persist generated secret path
+      ansible.builtin.copy:
+        dest: "{{ mcp_state_dir }}/secret_path"
+        content: "{{ mcp_generated_secret_path.stdout }}\n"
+        owner: root
+        group: root
+        mode: "0600"
+      when: not mcp_secret_path_stat.stat.exists
+      no_log: true
+
+    - name: Read secret path
+      ansible.builtin.slurp:
+        src: "{{ mcp_state_dir }}/secret_path"
+      register: mcp_secret_path_file
+      no_log: true
+
+    - name: Set effective secret path
+      ansible.builtin.set_fact:
+        mcp_effective_secret_path: "{{ mcp_secret_path_file.content | b64decode | trim }}"
+      no_log: true
+
+    - name: Persist provided admin password
+      ansible.builtin.copy:
+        dest: "{{ mcp_state_dir }}/admin_password"
+        content: "{{ mcp_admin_password }}\n"
+        owner: root
+        group: root
+        mode: "0600"
+      when: mcp_admin_password | length > 0
+      no_log: true
+
+    - name: Check admin password
+      ansible.builtin.stat:
+        path: "{{ mcp_state_dir }}/admin_password"
+      register: mcp_admin_password_stat
+      no_log: true
+
+    - name: Generate admin password
+      ansible.builtin.command: openssl rand -hex 24
+      register: mcp_generated_admin_password
+      changed_when: true
+      when: not mcp_admin_password_stat.stat.exists
+      no_log: true
+
+    - name: Persist generated admin password
+      ansible.builtin.copy:
+        dest: "{{ mcp_state_dir }}/admin_password"
+        content: "{{ mcp_generated_admin_password.stdout }}\n"
+        owner: root
+        group: root
+        mode: "0600"
+      when: not mcp_admin_password_stat.stat.exists
+      no_log: true
+
+    - name: Read admin password
+      ansible.builtin.slurp:
+        src: "{{ mcp_state_dir }}/admin_password"
+      register: mcp_admin_password_file
+      no_log: true
+
+    - name: Set effective admin password
+      ansible.builtin.set_fact:
+        mcp_effective_admin_password: "{{ mcp_admin_password_file.content | b64decode | trim }}"
+      no_log: true
+
+    - name: Deploy Node app files
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ mcp_install_dir }}/{{ item | basename }}"
+        owner: root
+        group: root
+        mode: "0644"
+      loop:
+        - ../app/server.js
+        - ../app/package.json
+        - ../app/package-lock.json
+      notify: restart mcp-shell
+
+    - name: Install Node dependencies
+      ansible.builtin.command: npm ci --omit=dev
+      args:
+        chdir: "{{ mcp_install_dir }}"
+      register: mcp_npm_ci
+      changed_when: "'added' in mcp_npm_ci.stdout or 'removed' in mcp_npm_ci.stdout or 'changed' in mcp_npm_ci.stdout"
+      notify: restart mcp-shell
+
+    - name: Deploy MCP environment
+      ansible.builtin.template:
+        src: mcp-shell.env.j2
+        dest: /etc/mcp-shell.env
+        owner: root
+        group: root
+        mode: "0600"
+      notify: restart mcp-shell
+      no_log: true
+
+    - name: Deploy systemd unit
+      ansible.builtin.template:
+        src: mcp-shell.service.j2
+        dest: /etc/systemd/system/mcp-shell.service
+        owner: root
+        group: root
+        mode: "0644"
+      notify:
+        - reload systemd
+        - restart mcp-shell
+
+    - name: Deploy Caddyfile
+      ansible.builtin.template:
+        src: Caddyfile.j2
+        dest: /etc/caddy/Caddyfile
+        owner: root
+        group: root
+        mode: "0644"
+      notify: reload caddy
+
+    - name: Start services
+      ansible.builtin.systemd:
+        name: "{{ item }}"
+        enabled: true
+        state: started
+      loop:
+        - caddy
+        - mcp-shell
+
+    - name: Flush handlers before health check
+      ansible.builtin.meta: flush_handlers
+
+    - name: Check local MCP health endpoint
+      ansible.builtin.uri:
+        url: "http://{{ mcp_bind_host }}:{{ mcp_port }}/"
+        return_content: true
+      register: mcp_health
+      failed_when: "'superbloom MCP server' not in mcp_health.content"
+
+    - name: Show deployment details
+      ansible.builtin.debug:
+        msg:
+          public_url: "https://{{ mcp_effective_domain }}/mcp/{{ mcp_effective_secret_path }}"
+          admin_password_file: "{{ mcp_state_dir }}/admin_password"
+          job_dir: "{{ mcp_state_dir }}/jobs"
+
+  handlers:
+    - name: reload systemd
+      ansible.builtin.systemd:
+        daemon_reload: true
+
+    - name: restart mcp-shell
+      ansible.builtin.systemd:
+        name: mcp-shell
+        state: restarted
+        daemon_reload: true
+
+    - name: reload caddy
+      ansible.builtin.systemd:
+        name: caddy
+        state: reloaded
+

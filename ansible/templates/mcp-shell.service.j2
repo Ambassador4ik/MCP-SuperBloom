@@ -1,0 +1,19 @@
+[Unit]
+Description=OAuth-protected root MCP shell server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+WorkingDirectory={{ mcp_install_dir }}
+EnvironmentFile=/etc/mcp-shell.env
+ExecStart=/usr/bin/node {{ mcp_install_dir }}/server.js
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=8192
+
+[Install]
+WantedBy=multi-user.target
+

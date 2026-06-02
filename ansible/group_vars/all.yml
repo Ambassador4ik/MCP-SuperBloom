@@ -1,0 +1,24 @@
+---
+# Override these if you do not want sslip.io public-IP based naming.
+mcp_domain: ""
+mcp_public_ipv4: ""
+mcp_domain_prefix: mcp-superbloom
+
+# Optional. Defaults to admin@<generated-domain>.
+mcp_caddy_email: ""
+
+# Optional. Leave blank to generate and persist on the target.
+mcp_secret_path: ""
+mcp_admin_password: ""
+
+mcp_install_dir: /opt/mcp-shell
+mcp_state_dir: /var/lib/mcp-shell
+mcp_workspace: /home/crymath/mcp-workspace
+mcp_bind_host: 127.0.0.1
+mcp_port: 8787
+
+mcp_max_output_bytes: 65536
+mcp_default_timeout_ms: 10000
+mcp_max_timeout_ms: 30000
+mcp_access_token_ttl_seconds: 2592000
+

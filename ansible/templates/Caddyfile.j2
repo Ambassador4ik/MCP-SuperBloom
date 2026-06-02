@@ -1,0 +1,35 @@
+{
+	email {{ mcp_effective_caddy_email }}
+}
+
+{{ mcp_effective_domain }} {
+	encode zstd gzip
+
+	handle / {
+		reverse_proxy {{ mcp_bind_host }}:{{ mcp_port }}
+	}
+
+	handle /.well-known/oauth-authorization-server* {
+		reverse_proxy {{ mcp_bind_host }}:{{ mcp_port }}
+	}
+
+	handle /.well-known/oauth-protected-resource* {
+		reverse_proxy {{ mcp_bind_host }}:{{ mcp_port }}
+	}
+
+	handle /.well-known/openid-configuration* {
+		reverse_proxy {{ mcp_bind_host }}:{{ mcp_port }}
+	}
+
+	handle /oauth/* {
+		reverse_proxy {{ mcp_bind_host }}:{{ mcp_port }}
+	}
+
+	handle /mcp/{{ mcp_effective_secret_path }}* {
+		rewrite * /mcp
+		reverse_proxy {{ mcp_bind_host }}:{{ mcp_port }}
+	}
+
+	respond "Not Found" 404
+}
+
